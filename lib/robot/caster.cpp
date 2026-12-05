@@ -12,6 +12,10 @@ Caster::Caster(Caster_t caster_cfg)
     rotation_target = 0;
     pid_prev_rotation = 0;
     pid_i_rotation = 0;
+    rotation_prev_reading = 0;
+    rotation_hold_target = 0;
+    rotation_still_frames = 0;
+    rotation_hold = false;
     driveStoppedDueToRotation = false;
     drive_sensor_ticks_current_counter = 0;
     last_drive_sensor_val = 0;
@@ -215,7 +219,29 @@ void Caster::execute(float drive_scale)
     }
     pid_prev_rotation = current;
 
-    if (abs(p) < ROTATION_TOLERANCE + 15)
+    // Hold: standing still within ROTATION_HOLD_ERR for ROTATION_HOLD_FRAMES -> stop pushing
+    bool rotation_moved = abs(current - rotation_prev_reading) >= ROTATION_TOLERANCE;
+    rotation_prev_reading = current;
+    if (rotation_hold && (abs(rotation_target - rotation_hold_target) > ROTATION_TOLERANCE || abs(p) > ROTATION_RELEASE_ERR))
+        rotation_hold = false; // new target or pushed off
+    if (!rotation_hold)
+    {
+        if (abs(p) < ROTATION_HOLD_ERR && !rotation_moved)
+        {
+            if (rotation_still_frames < 255)
+                rotation_still_frames++;
+        }
+        else
+            rotation_still_frames = 0;
+        if (rotation_still_frames >= ROTATION_HOLD_FRAMES)
+        {
+            rotation_hold = true;
+            rotation_hold_target = rotation_target;
+            rotation_still_frames = 0;
+        }
+    }
+
+    if (rotation_hold || abs(p) < ROTATION_TOLERANCE + 15)
     {
         pwm_rotation = 0;
         pid_prev_rotation = 0;

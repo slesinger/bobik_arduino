@@ -103,6 +103,10 @@ private:
     int16_t rotation_target;
     int16_t pid_prev_rotation;
     int16_t pid_i_rotation;
+    int16_t rotation_prev_reading;  // for the hold logic (pid_prev_rotation is reset in the dead band)
+    int16_t rotation_hold_target;
+    uint8_t rotation_still_frames;
+    bool rotation_hold;
     bool driveStoppedDueToRotation;
     /**
      * Counter increased by interrupt.

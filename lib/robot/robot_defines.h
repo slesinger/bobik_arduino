@@ -11,6 +11,13 @@
 #define CMD_MAX_MISSED 2UL
 #define CMD_TIMEOUT_MS (CMD_PERIOD_MS * CMD_MAX_MISSED + CMD_PERIOD_MS / 2)
 
+// Caster steering (units: AS5048A, 16384 per revolution = 45.5 per degree)
+// A caster that stands still close to its target is left alone (no PWM) instead of humming
+// against floor friction with a PWM too low to move it. Released by a new target or if pushed off.
+#define ROTATION_HOLD_ERR 70        // about 1.5 deg: closer than this and not moving ...
+#define ROTATION_HOLD_FRAMES 4      // ... for this many frames (200 ms) -> hold, PWM 0
+#define ROTATION_RELEASE_ERR 140    // about 3 deg: error that ends the hold
+
 // Wheel speed regulation (units: encoder ticks, 50 ms frames)
 #define DRIVE_DEBT_MAX_M 0.03          // max missed distance per wheel that is caught up [m]
 #define DRIVE_KP 2.0                   // PWM per tick/frame of speed error
