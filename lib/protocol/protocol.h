@@ -6,6 +6,7 @@
 #include "ievent_handler.h"
 
 void protocol_init();
+void serial_mode_subscribe(void (*hook)(uint8_t));
 void emit_loop_start();
 void emit_loop_end();
 

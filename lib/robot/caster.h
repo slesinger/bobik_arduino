@@ -3,7 +3,7 @@
 
 #include <AS5048A.h> //absolute rotation encoder
 #include "robot_config_types.h"
-#include <CircularBuffer.h>
+#include "robot_defines.h"
 
 class Caster // : public Component
 {
@@ -44,18 +44,20 @@ public:
     int16_t getDriveTicksRealized();
 
     /**
-     * @brief Tell how many ticks the caster has to perform until next frame. This calculates as debt = requested - realized.
-     * 
-     * @return int16_t ticks (2 edges per hole = 2 ticks)
-     */
-    float getDriveTicksDebt();
-
-    /**
-     * @brief Add new requirement on number of ticks to current target (debt) Set Drive Effort for given frame before calling execute! PID included.
+     * @brief Set wheel speed setpoint. The speed is held until changed.
      *
-     * @param drive_ticks positive number: forward, negative: backward
+     * @param ticks_per_frame positive: forward, negative: backward
      */
-    void setDriveTarget(int16_t drive_ticks, bool stoppedFlag);
+    void setDriveTarget(float ticks_per_frame, bool stoppedFlag);
+
+    float getDriveCoef() { return cfg.drive_coef; }
+    bool isDriveRequested() { return drive_target != 0; }
+    /** @brief Wheel stays behind its setpoint, the other wheels should slow down. */
+    bool isStruggling();
+    /** @brief Wheel is driven but gives no ticks (blocked, motor power off, sensor lost). */
+    bool isStalled();
+    /** @brief Brake drive motor and forget all regulator state (incl. missed distance). */
+    void stopDrive();
 
     /**
      * Do things at beginning of loop.
@@ -65,14 +67,14 @@ public:
     /**
      * @brief Runs all caster logic for current frame. !Read getDriveTicksRealized() before calling execute()
      *
+     * @param drive_scale common speed multiplier of all wheels, 0..1; 0 stops the drive
      */
-    void execute();
+    void execute(float drive_scale);
 
     /**
      * @brief Reset all values set by message handlers received from driver. This ensures that missing next frame message will not reuse old values.
      * 
      */
-    void clean_afer_execute();
 
     /**
      * @brief Stop rotation and drive motors on this caster.
@@ -86,16 +88,11 @@ public:
      */
     void drive_sensor_tick();
 
-    /**
-     * @brief For smoothing PWM drive
-     * 
-     */
-    int16_t pwm_drive_prev;  // dej zpatky do private
-
-
     int16_t debug_int;
 
 private:
+    void driveControl(float drive_scale);
+
     /**
      * @brief Pointer to Bobik, the root object. This can be used for referencing.
      * 
@@ -114,18 +111,17 @@ private:
     int16_t drive_sensor_ticks_last_frame;
     int last_drive_sensor_val;
     int8_t last_frame_ticks_dir;
-    unsigned long drive_sensor_tick_last_update_ms; // to filter IR signal jitter on edges, interrupts are damn fast. Signal needs to be stable at least 2ms
-    int16_t pid_i_drive;
-    /**
-     * Holds unrealized ticks. It is debt from last frame an cummulates to a buffer for running average
-     */
-    CircularBuffer<int16_t, 20> drive_debt_queue;
-    int16_t drive_current_frame_required_ticks;
-    /**
-     * @brief Take memory of requested drive direction. This memory is later used to make drive ticks positive or negative (give drive sensor a direction).
-     * @brief 1 = forward, 0 = stop, -1 = backward
-     */
-    int8_t drive_direction;
+    // drive regulator
+    float drive_target;          // [ticks/frame], signed
+    float drive_prev_setpoint;   // [ticks/frame], unsigned, applied in the last frame
+    float drive_debt;            // missed distance [ticks]
+    float drive_bias;            // slow load compensation [PWM]
+    float drive_speed;           // filtered measured speed [ticks/frame]
+    float stall_expected;
+    uint8_t stall_frames;
+    uint8_t struggle_frames;
+    uint16_t frame_ticks;        // ticks of the last frame, unsigned
+    int16_t drive_pwm;
 
 };
 

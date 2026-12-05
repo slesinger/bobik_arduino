@@ -65,6 +65,15 @@ struct MsgIMU9DOF_t {
    int16_t qw, qx, qy, qz;  // quaternion
 };
 
+#define ERROR_MSG 6   // fault report, sent in 3 consecutive frames with the same seq
+struct MsgError_t {
+   uint8_t code;      // ERROR_DRIVE_STALL
+   uint8_t detail;    // wheel mask: bit 0 FL, 1 FR, 2 R
+   uint8_t seq;       // new fault = new number
+   uint8_t reserved;
+};
+#define ERROR_DRIVE_STALL 1
+
 #define LOADCELL_UPPER_ARM_LIFT_JOINT 5
 struct MsgLoadCell_t {
    int32_t value;
@@ -77,6 +86,7 @@ struct MsgLoadCell_t {
 #define MSG_6BYTES 0xFB
 #define MSG_12BYTES 0xFC
 
+#define MODE_CMD 0x02   // MSG_2BYTES: first data byte 0 = operations, 1 = development; stored in EEPROM
 #define DRIVE_CMD 0x01
 struct MsgCmdVel_t {
    int16_t linear_x;

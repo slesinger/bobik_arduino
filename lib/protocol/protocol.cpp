@@ -9,6 +9,12 @@ CRC8 crc8 = CRC8();
 uint8_t recv_buf[64];
 
 IEventHandler *_handler_obj;
+void (*_mode_hook)(uint8_t) = 0;
+
+void serial_mode_subscribe(void (*hook)(uint8_t))
+{
+  _mode_hook = hook;
+}
 
 void protocol_init()
 {
@@ -130,7 +136,8 @@ void dispatch_until(unsigned long timeout, unsigned long granularity, uint8_t *l
       if (Serial3.peek() == MSG_2BYTES)
       {
         Serial3.readBytes(recv_buf, 4);
-        dispatch_tohandlers(recv_buf[1], log_buf);
+        if (recv_buf[1] == MODE_CMD && _mode_hook)
+          _mode_hook(recv_buf[2]);
         // memcpy(log_buf, recv_buf, 4);
       }
       else if (Serial3.peek() == MSG_6BYTES)

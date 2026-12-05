@@ -37,6 +37,10 @@ struct Caster_t {
     RotationMotor_t rotation_motor;
     DriveMotor_t drive_motor;
     uint8_t drive_sensor_pin;
+    float drive_coef;
+    float ff_pwm0;
+    float ff_pwm_per_tick;
+    uint8_t start_pwm;
 };
 
 struct Base_t {

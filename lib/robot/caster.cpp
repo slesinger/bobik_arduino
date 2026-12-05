@@ -1,13 +1,9 @@
 // #include <unity.h>
 #include "caster.h"
 #include "robot_utils.h"
-#include <CircularBuffer.h>
 
 #define AVG_SIZE 10 // how many sensor readings to average
 #define ROTATION_TOLERANCE 5
-#define DRIVE_TOLERANCE 10
-#define DRIVE_MAX_DEBT 100
-#define DRIVE_MAX_INTDEBT 10 // add overflow of ticks from last frames (cummulative) to all small speed to overcome excitation energy for motor. It is kept small; set to 0 if robot moves
 #define PWM_MAX 255
 
 Caster::Caster(Caster_t caster_cfg)
@@ -18,9 +14,19 @@ Caster::Caster(Caster_t caster_cfg)
     pid_i_rotation = 0;
     driveStoppedDueToRotation = false;
     drive_sensor_ticks_current_counter = 0;
-    drive_sensor_tick_last_update_ms = 0;
-    pid_i_drive = 0;
-    pwm_drive_prev = 0;
+    last_drive_sensor_val = 0;
+    last_frame_ticks_dir = 0;
+    drive_sensor_ticks_last_frame = 0;
+    frame_ticks = 0;
+    drive_target = 0;
+    drive_prev_setpoint = 0;
+    drive_debt = 0;
+    drive_bias = 0;
+    drive_speed = 0;
+    stall_expected = 0;
+    stall_frames = 0;
+    struggle_frames = 0;
+    drive_pwm = 0;
 
     cfg = caster_cfg;
     rotation_sensor = new AS5048A(cfg.rotation_sensor.spi_cs_pin, cfg.rotation_sensor.zero_position); // SPI cable select pin, zero angle value
@@ -98,22 +104,6 @@ int16_t Caster::getDriveTicksRealized()
     return drive_sensor_ticks_last_frame;
 }
 
-float Caster::getDriveTicksDebt()
-{
-    return 0.0;
-    if (drive_debt_queue.size() < 5)
-    {
-        return 0.0;
-    }
-    using index_t = decltype(drive_debt_queue)::index_t;
-    int16_t sum = 0;
-    for (index_t i = 0; i < drive_debt_queue.size(); i++)
-    {
-        sum += drive_debt_queue[i];
-    }
-    return (float)sum  / (float)drive_debt_queue.size();
-}
-
 void Caster::drive_sensor_tick()
 {
     int val = digitalRead(cfg.drive_sensor_pin);
@@ -124,10 +114,43 @@ void Caster::drive_sensor_tick()
     }
 }
 
-void Caster::setDriveTarget(int16_t drive_ticks, bool stoppedFlag)
+void Caster::setDriveTarget(float ticks_per_frame, bool stoppedFlag)
 {
     driveStoppedDueToRotation = stoppedFlag;
-    drive_current_frame_required_ticks = drive_ticks;
+    // missed distance is not valid after a direction change
+    if (ticks_per_frame * drive_target < 0)
+    {
+        drive_debt = 0;
+        drive_bias = 0;
+        drive_prev_setpoint = 0;
+    }
+    drive_target = ticks_per_frame;
+}
+
+bool Caster::isStruggling()
+{
+    return struggle_frames >= DRIVE_STALL_FRAMES / 2;
+}
+
+bool Caster::isStalled()
+{
+    return stall_frames >= DRIVE_STALL_FRAMES && stall_expected >= DRIVE_STALL_MIN_TICKS;
+}
+
+void Caster::stopDrive()
+{
+    drive_prev_setpoint = 0;
+    drive_debt = 0;
+    drive_bias = 0;
+    drive_speed = 0;
+    stall_expected = 0;
+    stall_frames = 0;
+    struggle_frames = 0;
+    drive_pwm = 0;
+    last_frame_ticks_dir = 0;
+    digitalWrite(cfg.drive_motor.in1, LOW); // brake
+    digitalWrite(cfg.drive_motor.in2, LOW);
+    analogWrite(cfg.drive_motor.ena, 200);
 }
 
 void Caster::pingDriveMotor()
@@ -158,12 +181,14 @@ void Caster::pingDriveMotor()
 
 void Caster::loop_start()
 {
-    drive_sensor_ticks_last_frame = last_frame_ticks_dir * drive_sensor_ticks_current_counter;
+    noInterrupts();
+    frame_ticks = drive_sensor_ticks_current_counter;
     drive_sensor_ticks_current_counter = 0; // make clear cut for cummulated ticks for past frame. Start new frame since now
-    drive_debt_queue.push(drive_current_frame_required_ticks - drive_sensor_ticks_last_frame);
+    interrupts();
+    drive_sensor_ticks_last_frame = last_frame_ticks_dir * (int16_t)frame_ticks;
 }
 
-void Caster::execute()
+void Caster::execute(float drive_scale)
 {
     // char buffer [128];
     // Rtotation PID controller
@@ -201,46 +226,58 @@ void Caster::execute()
     digitalWrite(cfg.rotation_motor.in2, RobotUtils::sign2(effort));
     analogWrite(cfg.rotation_motor.ena, pwm_rotation);
 
-    // Drive PID controller
-    long effort_drive = drive_current_frame_required_ticks;// + pid_i_drive;                                                 // add debt from last frame if robot was not moving yet had to, slowly
-    effort_drive = (abs(effort_drive) > DRIVE_MAX_DEBT) ? DRIVE_MAX_DEBT * RobotUtils::sign(effort_drive) : effort_drive; // do not cummulate debt too much
-    // snprintf(buffer, sizeof(buffer), "%d;%d;%d", drive_target, effort_drive, drive_current_frame_required_ticks);
-    // TEST_MESSAGE(buffer);
+    driveControl(drive_scale);
+}
 
-    // cummulate integral partf PID of no move yet shall be
-    if ((drive_sensor_ticks_last_frame < 1) && (driveStoppedDueToRotation == false))
+/*
+ * Wheel speed regulator. The setpoint is a speed; the integrated speed error is the missed distance,
+ * which is caught up only up to DRIVE_DEBT_MAX_M.
+ */
+void Caster::driveControl(float drive_scale)
+{
+    float setpoint = fabs(drive_target) * drive_scale;
+    if (setpoint <= 0)
     {
-        pid_i_drive += drive_current_frame_required_ticks;                                                                 // no move since last frame
-        pid_i_drive = (pid_i_drive > DRIVE_MAX_INTDEBT) ? DRIVE_MAX_INTDEBT * RobotUtils::sign(pid_i_drive) : pid_i_drive; // do not cummulate integration too much
+        stopDrive();
+        return;
+    }
+
+    const float debt_max = DRIVE_DEBT_MAX_M * CASTER_METERS2TICKS;
+    if (drive_prev_setpoint > 0) // last frame was driven, evaluate it
+    {
+        drive_debt = constrain(drive_debt + drive_prev_setpoint - frame_ticks, -debt_max, debt_max);
+        drive_speed = 0.5 * drive_speed + 0.5 * frame_ticks;
+        if (frame_ticks == 0 && drive_debt > 0) // no tick although behind
+        {
+            if (stall_frames < 255)
+                stall_frames++;
+            stall_expected += drive_prev_setpoint;
+        }
+        else if (frame_ticks > 0)
+        {
+            stall_frames = 0;
+            stall_expected = 0;
+        }
     }
     else
     {
-        pid_i_drive = 0;
+        drive_speed = setpoint; // no P kick on the first frame
     }
 
-    int16_t pwm_drive = RobotUtils::map_cut(abs(effort_drive), // 12 ticks per frame is full speed
-                                            0,                 // do not move if close enough to target [ticks]
-                                            14,                // if higher than that full thrust [ticks]
-                                            0,                 // do not use lower PWM as motor will not move anyway
-                                            PWM_MAX);          // set Drive Motor
+    drive_bias = constrain(drive_bias + DRIVE_KB * drive_debt, -DRIVE_BIAS_MAX, DRIVE_BIAS_MAX);
+    float feed_forward = cfg.ff_pwm0 + cfg.ff_pwm_per_tick * setpoint;
+    float pwm = feed_forward + drive_bias + DRIVE_KI * drive_debt + DRIVE_KP * (setpoint - drive_speed);
+    if (drive_speed > DRIVE_OVERSPEED * setpoint + 1.0 && pwm > feed_forward)
+        pwm = feed_forward; // catching up fast enough already
+    if (stall_frames >= DRIVE_KICK_FRAMES && drive_debt >= DRIVE_KICK_MIN_TICKS) // static friction, only while behind
+        pwm = max(pwm, (float)(cfg.start_pwm + DRIVE_KICK_STEP * (stall_frames - DRIVE_KICK_FRAMES)));
+    drive_pwm = constrain((int)(pwm + 0.5), 0, PWM_MAX); // never reverses to brake: single channel sensor has no direction
 
-    // Smooth pwm start (not stop/break) if start is too abrupt
-    if ((pwm_drive - pwm_drive_prev) > 0)
-    {
-        pwm_drive = round(pwm_drive_prev + (float)(pwm_drive - pwm_drive_prev) / 4.0); // modify previous value by 25% only
-    }
-    pwm_drive_prev = pwm_drive;
+    bool behind = (drive_pwm == PWM_MAX && drive_debt > debt_max / 2) || drive_debt >= debt_max - 1;
+    struggle_frames = behind ? min(struggle_frames + 1, 200) : 0;
 
-    // make a clear stop if within target
-    if ((drive_current_frame_required_ticks == 0) && (abs(effort_drive) < DRIVE_TOLERANCE))
-    {
-        effort_drive = 0; // expected no move and robot within tolerance from target -> stop explicitly
-        pid_i_drive = 0;
-        pwm_drive = 0;
-        pwm_drive_prev = 0;
-    }
-
-    if (pwm_drive == 0)
+    int16_t effort = (drive_target > 0) ? drive_pwm : -drive_pwm;
+    if (drive_pwm == 0)
     {
         digitalWrite(cfg.drive_motor.in1, LOW);
         digitalWrite(cfg.drive_motor.in2, LOW);
@@ -248,27 +285,18 @@ void Caster::execute()
     }
     else
     {
-        digitalWrite(cfg.drive_motor.in1, RobotUtils::sign1(effort_drive));
-        digitalWrite(cfg.drive_motor.in2, RobotUtils::sign2(effort_drive));
-        analogWrite(cfg.drive_motor.ena, abs(pwm_drive));          // abs() is not needed here, just safety
+        digitalWrite(cfg.drive_motor.in1, RobotUtils::sign1(effort));
+        digitalWrite(cfg.drive_motor.in2, RobotUtils::sign2(effort));
+        analogWrite(cfg.drive_motor.ena, drive_pwm);
     }
-
-    // debug_int = effort_drive;
-    last_frame_ticks_dir = RobotUtils::signZero(effort_drive); // will be used next frame to determine ticks to add or sub
-
-    clean_afer_execute();
-}
-
-void Caster::clean_afer_execute()
-{
-    drive_current_frame_required_ticks = 0;
+    drive_prev_setpoint = setpoint;
+    last_frame_ticks_dir = (drive_target > 0) ? 1 : -1; // gives the ticks of the next frame a sign
 }
 
 void Caster::stopMotors()
 {
-    drive_debt_queue.clear();
-    drive_current_frame_required_ticks = 0;
-    pid_i_drive = 0;
+    drive_target = 0;
+    stopDrive();
     digitalWrite(cfg.drive_motor.in1, LOW);
     digitalWrite(cfg.drive_motor.in2, LOW);
     analogWrite(cfg.drive_motor.ena, 255);

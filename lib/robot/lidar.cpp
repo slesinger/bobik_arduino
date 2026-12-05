@@ -3,10 +3,15 @@
 
 Lidar::Lidar(Lidar_t lidar_cfg)
 {
-    pinMode(lidar_cfg.motor_pwm_pin, OUTPUT);
-    analogWrite(lidar_cfg.motor_pwm_pin, LIDAR_PWM);
+    pin = lidar_cfg.motor_pwm_pin;
+    pinMode(pin, OUTPUT);
 }
 
 Lidar::~Lidar()
 {
+}
+
+void Lidar::run(bool spin)
+{
+    analogWrite(pin, spin ? LIDAR_PWM : 0);
 }

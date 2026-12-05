@@ -46,7 +46,51 @@ void Bobik::loop_start()
 }
 
 void Bobik::execute() {
-    caster_fl->execute();
-    caster_fr->execute();
-    caster_r->execute();
+    Caster *casters[3] = {caster_fl, caster_fr, caster_r};
+
+    if (millis() - last_cmd_ms > CMD_TIMEOUT_MS)
+    {  // command stream stopped
+        for (uint8_t i = 0; i < 3; i++)
+            casters[i]->setDriveTarget(0, false);
+        driveStoppedDueToRotation = false;
+    }
+
+    bool requested = false;
+    bool struggling = false;
+    uint8_t stalled = 0;
+    for (uint8_t i = 0; i < 3; i++)
+    {
+        requested |= casters[i]->isDriveRequested();
+        struggling |= casters[i]->isStruggling();
+        if (casters[i]->isStalled())
+            stalled |= (1 << i);
+    }
+
+    if (!requested)
+    {
+        drive_scale = 0;
+        drive_start_ms = millis(); // next start ramps up again
+        if (!driveStoppedDueToRotation)
+            drive_fault = false;   // commands stopped or ask for zero speed: next command retries
+    }
+    else if (stalled && !drive_fault)
+    {
+        drive_fault = true;
+        fault_wheels = stalled;
+        fault_seq++;
+        fault_reports = 3;
+    }
+
+    if (drive_fault)
+        drive_scale = 0;
+    else if (requested)
+    {
+        if (struggling)
+            drive_scale = max(drive_scale * DRIVE_SLOWDOWN, DRIVE_SCALE_MIN);
+        else
+            drive_scale = min(drive_scale + ((millis() - drive_start_ms < 300) ? DRIVE_START_STEP : DRIVE_SPEEDUP), 1.0);
+    }
+
+    for (uint8_t i = 0; i < 3; i++)
+        casters[i]->execute(drive_scale);
 }

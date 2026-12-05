@@ -1,4 +1,6 @@
 #include <Arduino.h>
+#include <EEPROM.h>
+#include "robot_defines.h"
 #include <stdint.h>
 #include "main.h"
 #include <bobik.h>
@@ -25,6 +27,20 @@ BobikCasters *casters_handler = new BobikCasters(robot);
 mpu9150 base_mpu = mpu9150();
 
 
+void apply_mode()
+{
+  bool development = EEPROM.read(MODE_EEPROM_ADDR) == MODE_DEVELOPMENT_MAGIC;
+  robot->lidar->run(!development);
+}
+
+void on_mode_cmd(uint8_t development)
+{
+  if (development > 1)
+    return; // garbled message
+  EEPROM.update(MODE_EEPROM_ADDR, development ? MODE_DEVELOPMENT_MAGIC : 0);
+  apply_mode();
+}
+
 void setup()
 {
 #ifdef DEBUG_SERIAL
@@ -36,6 +52,8 @@ void setup()
   base_mpu.init();
 
   serial_event_message_subscribe(DRIVE_CMD, casters_handler);
+  serial_mode_subscribe(on_mode_cmd);
+  apply_mode();
 }
 
 void loop()
@@ -72,6 +90,13 @@ void loop()
     log_buf[1] = 0;
     log_buf[2] = 0;
     log_buf[3] = 0;
+  }
+
+  // Report faults to the driver in the sensor stream (to be logged and spoken at high level)
+  if (robot->fault_reports > 0)
+  {
+    robot->fault_reports--;
+    emit4(ERROR_MSG, ERROR_DRIVE_STALL, robot->fault_wheels, robot->fault_seq, 0);
   }
 
   // Loop end

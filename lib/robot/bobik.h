@@ -2,6 +2,7 @@
 #define bobik_h
 
 #include "robot_config_types.h"
+#include "robot_defines.h"
 #include "robot_frame_config.h"
 #include "caster.h"
 #include "lidar.h"
@@ -63,6 +64,14 @@ public:
      * 
      */
     bool driveStoppedDueToRotation;
+    unsigned long last_cmd_ms = 0; // millis() of the last drive command
+
+    float drive_scale = 0;        // common speed multiplier of all wheels
+    bool drive_fault = false;     // latched until the command stream stops or commands zero speed
+    uint8_t fault_wheels = 0;     // bit 0 FL, 1 FR, 2 R
+    uint8_t fault_seq = 0;        // increments with every new fault
+    uint8_t fault_reports = 0;    // how many more frames the fault is to be reported
+    unsigned long drive_start_ms = 0;
 
 
 private:

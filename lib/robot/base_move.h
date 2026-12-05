@@ -5,10 +5,8 @@
 
 float Bobik::speed_cap(float maxspd, float spd1, float spd2, float spd3)
 {
-    if ( (spd1 <= maxspd) && (spd2 <= maxspd) && (spd3 <= maxspd) )
-        return 1.0;  //do not reduce speed if no wheel is asked to go over max speed
-    else
-        return max(max(maxspd/spd1, maxspd/spd2), maxspd/spd3);
+    float fastest = max(max(spd1, spd2), spd3);
+    return (fastest <= maxspd) ? 1.0 : maxspd / fastest;  // reduce all wheels by the same ratio
 }
 
 float Bobik::simplify_rad(float rad)
@@ -48,6 +46,7 @@ int Bobik::optimize_rotation(float current, float *target)
 
 void Bobik::setCmdVel(float x, float y, float gamma)
 {
+    last_cmd_ms = millis();
     if ( (abs(x) < CASTER_DRIVE_MIN_SPEED) && (abs(y) < CASTER_DRIVE_MIN_SPEED) && (abs(gamma) < 0.0001) )
     {  // no move
         desired_frame_config.base.caster_fl.x = 0;
@@ -65,6 +64,7 @@ void Bobik::setCmdVel(float x, float y, float gamma)
         caster_fl->setDriveTarget(0, false);
         caster_fr->setDriveTarget(0, false);
         caster_r->setDriveTarget(0, false);
+        driveStoppedDueToRotation = false;
         return;
     }
 
@@ -93,14 +93,6 @@ void Bobik::setCmdVel(float x, float y, float gamma)
     // Serial.print((int)(spda*10000)); Serial.print(';');
     // Serial.print((int)(spdb*10000)); Serial.print(';');
     // Serial.print((int)(spdc*10000)); Serial.print(';');
-    // include drive debt from last frame
-    spda += caster_fl->getDriveTicksDebt() * CASTER_TICKS2METERS;
-    spdb += caster_fr->getDriveTicksDebt() * CASTER_TICKS2METERS;
-    spdc += caster_r->getDriveTicksDebt() * CASTER_TICKS2METERS;
-    // Serial.print((int)(spda*10000)); Serial.print(';');
-    // Serial.print((int)(spdb*10000)); Serial.print(';');
-    // Serial.print((int)(spdc*10000)); Serial.print(';');
-
     // recalculate individual speeds taking into account max limit
     float spd_coef = speed_cap(CASTER_DRIVE_MAX_SPEED / FPS, spda, spdb, spdc);
     spda *= spd_coef;
@@ -153,9 +145,9 @@ void Bobik::setCmdVel(float x, float y, float gamma)
     else
     {
         driveStoppedDueToRotation = false;
-        caster_fl->setDriveTarget(reverse_speed_a * spda * CASTER_METERS2TICKS, driveStoppedDueToRotation);
-        caster_fr->setDriveTarget(reverse_speed_b * spdb * CASTER_METERS2TICKS, driveStoppedDueToRotation);
-        caster_r->setDriveTarget(reverse_speed_c * spdc * CASTER_METERS2TICKS, driveStoppedDueToRotation);
+        caster_fl->setDriveTarget(reverse_speed_a * spda * CASTER_METERS2TICKS / caster_fl->getDriveCoef(), driveStoppedDueToRotation);
+        caster_fr->setDriveTarget(reverse_speed_b * spdb * CASTER_METERS2TICKS / caster_fr->getDriveCoef(), driveStoppedDueToRotation);
+        caster_r->setDriveTarget(reverse_speed_c * spdc * CASTER_METERS2TICKS / caster_r->getDriveCoef(), driveStoppedDueToRotation);
     }
 
 }
